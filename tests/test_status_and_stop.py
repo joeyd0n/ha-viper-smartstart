@@ -293,3 +293,69 @@ async def test_locate_without_coordinates_says_why(hass, viper, answer, message)
     with pytest.raises(HomeAssistantError, match=message) as err:
         await viper.call("press", LOCATE, "button")
     assert "Secret" not in str(err.value)
+
+
+async def test_diagnostics_show_fields_without_private_values(
+    hass, viper, aioclient_mock
+):
+    from custom_components.viper_smartstart.diagnostics import (
+        async_get_config_entry_diagnostics,
+    )
+
+    aioclient_mock.get(
+        "https://www.vcp.cloud/v1/devices/7/info",
+        json={
+            "results": {
+                "carrier": "AT&T",
+                "carrierId": "SECRET",
+                "firmwareVersion": "1.2",
+                "vin": "SECRET",
+                "phoneNumber": "SECRET",
+                "owner": {"email": "SECRET", "model": "Corolla"},
+                "12345678": ["SECRET"],
+            }
+        },
+    )
+    await viper.setup(
+        read_active=REJECTED,
+        read_current={
+            "results": {
+                "device": {
+                    "latitude": 40.123,
+                    "address": "SECRET",
+                    "rssi": "-75",
+                    "odometerEstimate": None,
+                    "deviceStatus": {"appMessage": "SECRET", "doorsOpen": False},
+                }
+            }
+        },
+    )
+    entry = hass.config_entries.async_entries(DOMAIN)[0]
+    result = await async_get_config_entry_diagnostics(hass, entry)
+
+    text = str(result)
+    for private in ("SECRET", "40.123", "12345678"):
+        assert private not in text
+    replies = result["vehicles"][0]
+    assert replies["info"]["results"]["carrier"] == "AT&T"
+    assert replies["info"]["results"]["firmwareVersion"] == "1.2"
+    device = replies["read_current"]["results"]["device"]
+    assert device["rssi"] == "-75"
+    assert device["latitude"] == "<float>"
+    assert device["odometerEstimate"] is None
+    assert device["deviceStatus"]["doorsOpen"] is False
+    assert "not valid" in replies["read_active"]["errors"][0]["message"]
+    assert set(replies) == {"devices", "info", "read_active", "read_current", "locate"}
+
+
+async def test_diagnostics_survive_a_failing_request(hass, viper, aioclient_mock):
+    from custom_components.viper_smartstart.diagnostics import (
+        async_get_config_entry_diagnostics,
+    )
+
+    aioclient_mock.get("https://www.vcp.cloud/v1/devices/7/info", status=404)
+    await viper.setup(read_current=reply(12.6))
+    entry = hass.config_entries.async_entries(DOMAIN)[0]
+    replies = (await async_get_config_entry_diagnostics(hass, entry))["vehicles"][0]
+    assert "404" in replies["info"]["message"]
+    assert replies["read_current"]["results"]["device"]["batteryVoltage"] == 12.6

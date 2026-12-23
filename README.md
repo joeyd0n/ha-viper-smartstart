@@ -105,6 +105,9 @@ Manually refresh all vehicle status data.
 
 ## Troubleshooting
 
+### Diagnostics
+**Settings** > **Devices & Services** > **Viper SmartStart** > three-dot menu > **Download diagnostics** saves which fields Viper sends for your vehicle. Values that aren't known to be harmless, such as location, address and IDs, are replaced by their type. Each download uses 5 API calls per vehicle.
+
 ### Icon not showing
 The icon ships with the integration, in `custom_components/viper_smartstart/brand`, and needs Home Assistant 2026.3 or later. HACS 2.0.5 and earlier always shows "icon not available" for icons shipped this way. That is fixed in Marketplace, which replaces HACS in Home Assistant 2026.11.
 

@@ -7,6 +7,7 @@ API_BASE_URL = "https://www.vcp.cloud/v1"
 API_LOGIN_URL = f"{API_BASE_URL}/auth/login"
 API_DEVICES_URL = f"{API_BASE_URL}/devices/search/null"
 API_COMMAND_URL = f"{API_BASE_URL}/devices/command"
+API_DEVICE_INFO_URL = f"{API_BASE_URL}/devices/{{}}/info"
 
 # Commands
 CMD_ARM = "arm"

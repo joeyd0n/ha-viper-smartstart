@@ -12,6 +12,7 @@ import aiohttp
 
 from .const import (
     API_COMMAND_URL,
+    API_DEVICE_INFO_URL,
     API_DEVICES_URL,
     API_LOGIN_URL,
     CMD_ARM,
@@ -372,13 +373,17 @@ class ViperApi:
             raise ViperAuthError("Not authenticated")
         return {"Authorization": f"Bearer {self._access_token}"}
 
-    async def get_vehicles(self) -> list[Vehicle]:
-        """Get list of vehicles."""
+    async def _get(self, url: str) -> dict[str, Any]:
+        """Issue an authenticated GET."""
 
         def factory(session: aiohttp.ClientSession, headers: dict[str, str]):
-            return session.get(API_DEVICES_URL, headers=headers)
+            return session.get(url, headers=headers)
 
-        data = await self._authenticated_request(factory, error_label="API error")
+        return await self._authenticated_request(factory, error_label="API error")
+
+    async def get_vehicles(self) -> list[Vehicle]:
+        """Get list of vehicles."""
+        data = await self._get(API_DEVICES_URL)
         devices = (data.get("results") or {}).get("devices") or []
 
         vehicles = []
@@ -530,3 +535,21 @@ class ViperApi:
                 or f"no coordinates in reply, fields: {sorted(device or results or {})}"
             )
         return status
+
+    async def get_raw_replies(self, device_id: str) -> dict[str, Any]:
+        """Return every unparsed reply about a vehicle, for diagnostics."""
+        replies: dict[str, Any] = {}
+        for name, request in (
+            ("devices", self._get(API_DEVICES_URL)),
+            ("info", self._get(API_DEVICE_INFO_URL.format(device_id))),
+            *(
+                (command, self._send_command(device_id, command))
+                for command in (CMD_READ_ACTIVE, CMD_READ_CURRENT, CMD_LOCATE)
+            ),
+        ):
+            try:
+                replies[name] = await request
+            except (ViperAuthError, ViperApiError, ValueError) as err:
+                # The error can quote the URL, which holds the device ID.
+                replies[name] = {"message": str(err).replace(device_id, "<id>")}
+        return replies
