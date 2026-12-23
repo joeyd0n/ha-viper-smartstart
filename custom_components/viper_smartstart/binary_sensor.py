@@ -89,13 +89,6 @@ BINARY_SENSORS: tuple[ViperBinarySensorEntityDescription, ...] = (
         value_fn=lambda status: status.check_engine,
     ),
     ViperBinarySensorEntityDescription(
-        key="valet_mode",
-        translation_key="valet_mode",
-        name="Valet Mode",
-        icon="mdi:account-key",
-        value_fn=lambda status: status.valet_on,
-    ),
-    ViperBinarySensorEntityDescription(
         key="panic",
         translation_key="panic",
         name="Panic",

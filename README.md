@@ -63,12 +63,11 @@ For each vehicle, the following entities are created:
 | Binary Sensor | Ignition | Whether ignition is on |
 | Binary Sensor | Trunk Open | Whether trunk is open |
 | Binary Sensor | Hood Open | Whether hood is open |
-| Binary Sensor | Door Locks, Alarm Armed, Alarm Triggered, Check Engine, Valet Mode, Panic | Unknown if the vehicle doesn't report them |
+| Binary Sensor | Door Locks, Alarm Armed, Alarm Triggered, Check Engine, Panic | Unknown if the vehicle doesn't report them |
 | Sensor | Battery Voltage | Vehicle battery voltage |
-| Sensor | Cabin Temperature | Unknown if the module doesn't report it |
 | Sensor | Cellular Signal | Module's signal strength in dBm (closer to 0 is stronger) |
-| Sensor | GPS Satellites, Last GPS Fix, Speed, Heading | From the latest reply, usually to Locate |
-| Sensor | Last Known Address | Address Viper last recorded (kept in Home Assistant's history) |
+| Sensor | GPS Satellites, Last GPS Fix, Speed, Heading | From the latest reply |
+| Sensor | Last Known Address | Address Viper last recorded, read at startup (kept in Home Assistant's history) |
 | Sensor (diagnostic) | Module Model, Module Status, Carrier, SIM Status, Firmware, Install Date, Ship Date, Plan Auto-Renew | Read at startup |
 | Sensor | Last Updated | When status was last refreshed |
 | Sensor | API Calls This Year | Calls made to Viper since January 1 (or since installing) |

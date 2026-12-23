@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import struct
 from dataclasses import dataclass, field, fields, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
@@ -56,7 +57,6 @@ class VehicleStatus:
     heading: int | None = None
     battery_voltage: float | None = None
     signal_strength: float | None = None
-    temperature: float | None = None  # °C
     satellites: float | None = None
     last_fix: datetime | None = None
     address: str | None = None
@@ -141,45 +141,27 @@ def _is_rejected(payload: dict[str, Any]) -> bool:
     )
 
 
-def _parse_position(text: str | None) -> VehicleStatus:
-    """Parse the device list's position text.
+def _parse_position(
+    message: str | None, last_fix: datetime | None
+) -> tuple[float | None, float | None]:
+    """Return the coordinates from the module's raw status message.
 
-    The format is undocumented, so accept only the two whose order is known:
-    "lat, lon" and WKT "POINT(lon lat)".
+    Undocumented, worked out from a VSM550M: the time of the GPS fix (seconds),
+    then latitude and longitude (1e-7 degrees), all 32-bit little-endian.
+    Finding the reported fix time in the message confirms the layout.
     """
-    numbers = [float(n) for n in re.findall(r"-?\d+\.\d+", text or "")]
-    words = re.sub(r"[^a-z]", "", (text or "").lower())
-    if len(numbers) != 2 or words not in ("", "point") or not any(numbers):
-        return VehicleStatus()
-    latitude, longitude = reversed(numbers) if words else numbers
-    if abs(latitude) > 90 or abs(longitude) > 180:
-        return VehicleStatus()
-    return VehicleStatus(latitude=latitude, longitude=longitude)
-
-
-def _parse_temperature(value: dict[str, Any] | None) -> float | None:
-    """Return °C from a reply's extra value, if it is labelled a temperature.
-
-    The labels are undocumented, so without a clear unit return nothing.
-    """
-    value = value or {}
-    labels = " ".join(
-        str(value.get(key) or "") for key in ("valueName", "valueType", "valueUnit")
-    ).lower()
-    if not re.search(r"temp|deg|°|fahrenheit|celsius", labels):
-        return None
-    text = str(value.get("textValue") or "").lower()
-    number = value.get("numericalValue")
-    if number is None and (match := re.search(r"-?\d+(\.\d+)?", text)):
-        number = match[0]
-    number = _to_float(number)
-    unit = re.search(
-        r"(?<![a-z])(?:deg(?:rees?)?)?\s*([cf])(?:elsius|ahrenheit)?(?![a-z])",
-        f"{str(value.get('valueUnit') or '').lower()} {text}",
-    )
-    if number is None or unit is None:
-        return None
-    return number if unit[1] == "c" else (number - 32) * 5 / 9
+    if not message or last_fix is None:
+        return None, None
+    try:
+        data = bytes.fromhex(message)
+        offset = data.index(struct.pack("<I", int(last_fix.timestamp())))
+        latitude, longitude = struct.unpack_from("<ii", data, offset + 4)
+    except (ValueError, struct.error):
+        return None, None
+    latitude, longitude = latitude / 1e7, longitude / 1e7
+    if abs(latitude) > 90 or abs(longitude) > 180 or not (latitude or longitude):
+        return None, None
+    return latitude, longitude
 
 
 def _parse_status(payload: dict[str, Any]) -> VehicleStatus:
@@ -188,19 +170,24 @@ def _parse_status(payload: dict[str, Any]) -> VehicleStatus:
     Which fields are filled in depends on the command and the module, so parse
     all of them from any reply. Any level may be null.
     """
-    results = payload.get("results") or {}
-    device = results.get("device") or {}
+    device = (payload.get("results") or {}).get("device") or {}
     device_status = device.get("deviceStatus") or {}
+    last_fix = ViperApi._parse_expiration(device.get("timeOfFix"))
+    latitude = _to_float(device.get("latitude"))
+    longitude = _to_float(device.get("longitude"))
+    if latitude is None or longitude is None:
+        latitude, longitude = _parse_position(
+            device_status.get("appMessageD2D"), last_fix
+        )
     return VehicleStatus(
-        latitude=_to_float(device.get("latitude")),
-        longitude=_to_float(device.get("longitude")),
+        latitude=latitude,
+        longitude=longitude,
         speed=device.get("speed"),
         heading=device.get("heading"),
         battery_voltage=_to_float(device.get("batteryVoltage")),
         signal_strength=_to_float(device.get("rssi")),
-        temperature=_parse_temperature(results.get("commandResponseValue")),
         satellites=_to_float(device.get("satellites")),
-        last_fix=ViperApi._parse_expiration(device.get("timeOfFix")),
+        last_fix=last_fix,
         address=device.get("address"),
         **{
             name: bool(device_status[key])
@@ -469,10 +456,7 @@ class ViperApi:
                 make=device.get("make"),
                 model=device.get("model"),
                 year=device.get("year"),
-                status=replace(
-                    _parse_position(device.get("lastKnownLocation")),
-                    address=device.get("lastKnownAddress"),
-                ),
+                status=VehicleStatus(address=device.get("lastKnownAddress")),
             )
             vehicles.append(vehicle)
 
@@ -613,30 +597,14 @@ class ViperApi:
         _LOGGER.debug("Reply to %s for %s: %s", CMD_LOCATE, device_id, result)
         status = _parse_status(result)
         if status.latitude is None or status.longitude is None:
-            # Some modules only update the position in the device list.
-            data = await self._get(API_DEVICES_URL)
-            device = next(
-                (
-                    device
-                    for device in (data.get("results") or {}).get("devices") or []
-                    if str(device.get("id")) == device_id
-                ),
-                {},
+            # Some modules only send the position with their status.
+            status = (await self._read_extended_status(device_id, [])).filled_from(
+                status
             )
-            text = device.get("lastKnownLocation")
-            position = _parse_position(text)
-            if position.latitude is None:
-                # Show the shape only: the text can hold the address.
-                shape = re.sub(r"\d", "9", re.sub(r"[^\W\d_]", "a", str(text or "")))
+            if status.latitude is None:
                 raise ViperApiError(
-                    _error_text(result) or f"no usable position from Viper ({shape!r})"
+                    _error_text(result) or "Viper sent no usable position"
                 )
-            status = replace(
-                status,
-                latitude=position.latitude,
-                longitude=position.longitude,
-                address=status.address or device.get("lastKnownAddress"),
-            )
         return status
 
     async def get_module_info(self, device_id: str) -> dict[str, Any]:

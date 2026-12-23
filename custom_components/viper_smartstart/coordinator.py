@@ -198,7 +198,7 @@ class ViperCoordinator(DataUpdateCoordinator[dict[str, VehicleStatus]]):
                     status = await self.api.get_vehicle_status(vehicle_id)
                     previous = (self.data or {}).get(vehicle_id)
                     if previous is None and (vehicle := self.get_vehicle(vehicle_id)):
-                        # The device list came with a last known position
+                        # The device list came with a last known address
                         previous = vehicle.status
                     got_data = got_data or status.has_data
                     data[vehicle_id] = status.filled_from(previous)

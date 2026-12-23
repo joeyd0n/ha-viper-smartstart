@@ -6,8 +6,9 @@ Run with: ``pytest -o asyncio_mode=auto tests/test_status_and_stop.py``.
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from importlib.util import find_spec
+import struct
 import unittest
 
 if find_spec("pytest_homeassistant_custom_component") is None:
@@ -294,11 +295,10 @@ async def test_locate_updates_tracker_and_survives_reads_without_gps(hass, viper
     ("answer", "message"),
     [
         (REJECTED, "not valid for this device"),
-        ({"results": {"device": {"address": "1 Secret St"}}}, r"9 aaaaaa aa, 99\.9"),
+        ({"results": {"device": {"address": "1 Secret St"}}}, "no usable position"),
     ],
 )
 async def test_locate_without_coordinates_says_why(hass, viper, answer, message):
-    viper.device["lastKnownLocation"] = "1 Secret St, 40.5"
     await viper.setup(locate=answer)
     with pytest.raises(HomeAssistantError, match=message) as err:
         await viper.call("press", LOCATE, "button")
@@ -329,8 +329,7 @@ async def test_diagnostics_show_fields_without_private_values(hass, viper):
                     "rssi": "-75",
                     "odometerEstimate": None,
                     "deviceStatus": {"appMessage": "SECRET", "doorsOpen": False},
-                },
-                "commandResponseValue": {"valueName": "Temp", "textValue": "SECRET 7"},
+                }
             }
         },
     )
@@ -345,8 +344,6 @@ async def test_diagnostics_show_fields_without_private_values(hass, viper):
     assert replies["info"]["results"]["firmwareVersion"] == "1.2"
     device = replies["read_current"]["results"]["device"]
     assert device["rssi"] == "-75"
-    extra = replies["read_current"]["results"]["commandResponseValue"]
-    assert extra == {"valueName": "Temp", "textValue": "aaaaaa 9"}
     assert device["latitude"] == "<float>"
     assert device["odometerEstimate"] is None
     assert device["deviceStatus"]["doorsOpen"] is False
@@ -382,9 +379,46 @@ async def test_diagnostics_survive_a_failing_request(hass, viper, aioclient_mock
     assert replies["read_current"]["results"]["device"]["batteryVoltage"] == 12.6
 
 
+FIX = datetime(2026, 12, 23, 4, 17, 5, tzinfo=timezone.utc)
+
+
+def message(latitude, longitude, fix=FIX):
+    """Build a raw status message like a VSM550M's."""
+    position = struct.pack(
+        "<Iii", int(fix.timestamp()), round(latitude * 1e7), round(longitude * 1e7)
+    )
+    return (b"\x01\xb7\x03" + position + b"\x00\x00").hex().upper()
+
+
+def test_position_from_raw_message():
+    from custom_components.viper_smartstart.api import _parse_position
+
+    nothing = (None, None)
+    assert _parse_position(message(40.5, -75.25), FIX) == (40.5, -75.25)
+    assert _parse_position(message(40.5, -75.25), FIX + timedelta(seconds=9)) == nothing
+    assert _parse_position(message(40.5, -75.25)[:-10], FIX) == nothing  # cut short
+    assert _parse_position(message(0, 0), FIX) == nothing
+    assert _parse_position(message(95, 0), FIX) == nothing
+    assert _parse_position("RETRACTED", FIX) == nothing
+    assert _parse_position(None, FIX) == nothing
+
+
 async def test_vsm550m(hass, viper):
     """Replies shaped like a real VSM550M's: no reads, no coordinates in locate."""
-    viper.device["lastKnownLocation"] = "40.5,-75.25"
+    def extended(latitude, longitude):
+        answer = reply(
+            12.4,
+            doorsOpen=False,
+            doorsLocked=True,
+            securitySystemArmed=True,
+            securitySystemTriggered=False,
+            dtcCodePresent=False,
+            panicOn=False,
+            appMessageD2D=message(latitude, longitude),
+        )
+        answer["results"]["device"]["timeOfFix"] = "2026-12-23T04:17:05.000Z"
+        return answer
+
     viper.device["lastKnownAddress"] = "1 Main St"
     viper.info |= {
         "model": "VSM550M",
@@ -397,15 +431,7 @@ async def test_vsm550m(hass, viper):
     await viper.setup(
         read_active=REJECTED,
         read_current=REJECTED,
-        req_extended_status=reply(
-            12.4,
-            doorsOpen=False,
-            doorsLocked=True,
-            securitySystemArmed=True,
-            securitySystemTriggered=False,
-            dtcCodePresent=False,
-            panicOn=False,
-        ),
+        req_extended_status=extended(40.5, -75.25),
         locate={
             "errors": [],
             "results": {
@@ -438,7 +464,6 @@ async def test_vsm550m(hass, viper):
         "binary_sensor.corolla_alarm_triggered": "off",
         "binary_sensor.corolla_check_engine": "off",
         "binary_sensor.corolla_panic": "off",
-        "binary_sensor.corolla_valet_mode": "unknown",
     }.items():
         assert state(hass, name) == expected, name
     assert hass.states.get(TRACKER).attributes["latitude"] == 40.5
@@ -447,35 +472,13 @@ async def test_vsm550m(hass, viper):
     await hass.data[DOMAIN][next(iter(hass.data[DOMAIN]))].async_refresh()
     assert viper.sent == ["req_extended_status"]
 
-    viper.device["lastKnownLocation"] = "POINT(-80.5 35.25)"
+    viper.replies["req_extended_status"] = extended(35.25, -80.5)
     await viper.call("press", LOCATE, "button")
     attributes = hass.states.get(TRACKER).attributes
     assert (attributes["latitude"], attributes["longitude"]) == (35.25, -80.5)
     assert float(state(hass, "sensor.corolla_cellular_signal")) == -67
-    assert float(state(hass, "sensor.corolla_battery_voltage")) == 12.5
+    assert float(state(hass, "sensor.corolla_battery_voltage")) == 12.4
     assert float(state(hass, "sensor.corolla_gps_satellites")) == 9
     assert state(hass, "sensor.corolla_last_gps_fix") == "2026-12-23T04:17:05+00:00"
     assert state(hass, "sensor.corolla_speed") == "0.00 mph"
     assert state(hass, "sensor.corolla_heading") == "90"
-
-
-@pytest.mark.parametrize(
-    ("value", "celsius"),
-    [
-        ({"valueName": "Temperature", "valueUnit": "F", "textValue": "68"}, 20),
-        ({"valueName": "cabinTemp", "textValue": "68\u00b0F"}, 20),
-        ({"valueUnit": "Degrees Celsius", "textValue": "-5.5"}, -5.5),
-        ({"valueUnit": "degF", "numericalValue": 32, "textValue": "x"}, 0),
-        ({"valueName": "Temperature", "textValue": "68"}, None),  # no unit
-        ({"valueName": "Runtime", "valueUnit": "min", "textValue": "12"}, None),
-        (None, None),
-    ],
-)
-async def test_cabin_temperature(hass, viper, value, celsius):
-    answer = reply(12.4, doorsOpen=False)
-    answer["results"]["commandResponseValue"] = value
-    await viper.setup(
-        read_active=REJECTED, read_current=REJECTED, req_extended_status=answer
-    )
-    shown = state(hass, "sensor.corolla_cabin_temperature")
-    assert shown == "unknown" if celsius is None else float(shown) == celsius
