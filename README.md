@@ -77,6 +77,12 @@ Manually refresh all vehicle status data.
 ### Icon not showing
 Home Assistant loads integration icons from the [home-assistant/brands](https://github.com/home-assistant/brands) repository, **not** from the custom_components folder. Until a PR is submitted and merged there, you'll see a placeholder icon. This is a Home Assistant limitation, not a bug in this integration.
 
+### Sensors show "Unknown"
+Not every Viper module answers status reads. When one returns nothing, the integration tries one alternative status command, and also fills the sensors from the reply to each start, lock or unlock command. **Last Updated** only changes when the vehicle actually reported something. If sensors stay unknown, look in the Home Assistant log for `Viper returned no status data`, which includes the reason Viper gave. For the full replies, enable debug logging (they include your vehicle's location, so redact before sharing).
+
+### Remote stop
+Viper has a single command that toggles the engine. If your vehicle doesn't report its remote start state, the switch shows the last command for 15 minutes and then becomes unknown. Turning it off while unknown still sends the command, so **only do that when the engine is running, otherwise it will start**.
+
 ### Sensors unavailable
 The integration preserves previous data during temporary API failures. If sensors remain unavailable, try the manual refresh button.
 

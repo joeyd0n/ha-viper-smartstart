@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, fields, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
@@ -18,6 +18,7 @@ from .const import (
     CMD_DISARM,
     CMD_READ_ACTIVE,
     CMD_READ_CURRENT,
+    CMD_READ_EXTENDED,
     CMD_REMOTE,
 )
 
@@ -58,6 +59,81 @@ class VehicleStatus:
     panic_on: bool | None = None
     valet_on: bool | None = None
 
+    @property
+    def has_data(self) -> bool:
+        """Whether the vehicle reported anything at all."""
+        return any(getattr(self, f.name) is not None for f in fields(self))
+
+    def filled_from(self, previous: VehicleStatus | None) -> VehicleStatus:
+        """Return a copy with unreported fields taken from ``previous``.
+
+        Engine state is never carried over: the engine can stop on its own, and
+        acting on a stale value would make the toggle command do the opposite
+        of what was asked.
+        """
+        if previous is None:
+            return self
+        return replace(
+            self,
+            **{
+                f.name: getattr(previous, f.name)
+                for f in fields(self)
+                if getattr(self, f.name) is None and f.name not in _ENGINE_FIELDS
+            },
+        )
+
+
+_ENGINE_FIELDS = ("remote_starter_active", "ignition_on")
+
+# deviceStatus key -> VehicleStatus field
+_DEVICE_STATUS_FIELDS = {
+    "doorsLocked": "doors_locked",
+    "doorsOpen": "doors_open",
+    "remoteStarterActive": "remote_starter_active",
+    "ignitionOn": "ignition_on",
+    "trunkOpen": "trunk_open",
+    "hoodOpen": "hood_open",
+    "securitySystemArmed": "security_system_armed",
+    "panicOn": "panic_on",
+    "valetOn": "valet_on",
+}
+
+
+def _to_float(value: Any) -> float | None:
+    """Convert an API value to float, or None if absent/unparseable."""
+    try:
+        return float(value)
+    except (ValueError, TypeError):
+        return None
+
+
+def _error_text(payload: Any) -> str | None:
+    """Return the API's ``errors`` value as text, if any."""
+    errors = payload.get("errors") if isinstance(payload, dict) else None
+    return str(errors) if errors else None
+
+
+def _parse_status(payload: dict[str, Any]) -> VehicleStatus:
+    """Parse the device block that every command reply shares.
+
+    Which fields are filled in depends on the command and the module, so parse
+    all of them from any reply. Any level may be null.
+    """
+    device = (payload.get("results") or {}).get("device") or {}
+    device_status = device.get("deviceStatus") or {}
+    return VehicleStatus(
+        latitude=_to_float(device.get("latitude")),
+        longitude=_to_float(device.get("longitude")),
+        speed=device.get("speed"),
+        heading=device.get("heading"),
+        battery_voltage=_to_float(device.get("batteryVoltage")),
+        **{
+            field: bool(device_status[key])
+            for key, field in _DEVICE_STATUS_FIELDS.items()
+            if device_status.get(key) is not None
+        },
+    )
+
 
 @dataclass
 class Vehicle:
@@ -88,6 +164,8 @@ class ViperApi:
         self._token_expires_at: datetime | None = None
         self._own_session = False
         self._auth_lock = asyncio.Lock()
+        # Devices that did not answer the fallback status command either.
+        self._no_extended_status: set[str] = set()
 
     async def _get_session(self) -> aiohttp.ClientSession:
         """Get or create aiohttp session."""
@@ -256,7 +334,10 @@ class ViperApi:
                 if status == 401:
                     raise ViperAuthError("Authentication rejected after re-login")
             if status != 200:
-                raise ViperApiError(f"{error_label}: {status}")
+                detail = _error_text(data)
+                raise ViperApiError(
+                    f"{error_label}: {status}" + (f" ({detail})" if detail else "")
+                )
             if data is None:
                 # A 200 with a null/empty JSON body; callers would crash on
                 # ``.get()``. Treat it as a server anomaly.
@@ -274,7 +355,10 @@ class ViperApi:
         async with request_factory(session, self._get_headers()) as response:
             if response.status == 200:
                 return response.status, await response.json()
-            return response.status, None
+            try:
+                return response.status, await response.json()
+            except (aiohttp.ClientError, ValueError):
+                return response.status, None
 
     def _get_headers(self) -> dict[str, str]:
         """Get authorization headers."""
@@ -349,85 +433,79 @@ class ViperApi:
                     ) from result
             raise ViperApiError(f"No status returned for {device_id}")
 
+        # Either reply may carry any field, depending on the module, so merge
+        # them; read_current wins where both report a value.
         status = VehicleStatus()
+        reasons: list[str] = []
+        for command, result in (
+            (CMD_READ_ACTIVE, active_result),
+            (CMD_READ_CURRENT, current_result),
+        ):
+            if result is None or isinstance(result, Exception):
+                _LOGGER.warning("%s failed for %s: %s", command, device_id, result)
+                continue
+            if reason := _error_text(result):
+                reasons.append(f"{command}: {reason}")
+            parsed = _parse_status(result)
+            status = replace(
+                status,
+                **{k: v for k, v in vars(parsed).items() if v is not None},
+            )
 
-        # Process active status (GPS, door state, ignition, etc.)
-        if active_ok:
-            # The API can return ``{"results": null}`` (or null at the device /
-            # deviceStatus level) when no live data is available. ``.get(k, {})``
-            # would return that null, not the default, so guard each level.
-            active_data = (active_result.get("results") or {}).get("device") or {}
-            active_status = active_data.get("deviceStatus") or {}
-
-            # Parse latitude/longitude
-            lat = active_data.get("latitude")
-            lon = active_data.get("longitude")
-            if lat is not None:
-                try:
-                    status.latitude = float(lat)
-                except (ValueError, TypeError):
-                    pass
-            if lon is not None:
-                try:
-                    status.longitude = float(lon)
-                except (ValueError, TypeError):
-                    pass
-
-            status.speed = active_data.get("speed")
-            status.heading = active_data.get("heading")
-            status.battery_voltage = active_data.get("batteryVoltage")
-
-            # Door/vehicle states from active status
-            if active_status.get("doorsOpen") is not None:
-                status.doors_open = bool(active_status.get("doorsOpen"))
-            if active_status.get("ignitionOn") is not None:
-                status.ignition_on = bool(active_status.get("ignitionOn"))
-            if active_status.get("trunkOpen") is not None:
-                status.trunk_open = bool(active_status.get("trunkOpen"))
-            if active_status.get("hoodOpen") is not None:
-                status.hood_open = bool(active_status.get("hoodOpen"))
-        elif active_result is None:
-            _LOGGER.warning("Active status returned None for device %s", device_id)
-        else:
-            _LOGGER.warning("Failed to get active status: %s", active_result)
-
-        # Process current status (remote starter, security system, etc.)
-        if current_ok:
-            current_data = (current_result.get("results") or {}).get("device") or {}
-            current_status = current_data.get("deviceStatus") or {}
-
-            if current_status.get("doorsLocked") is not None:
-                status.doors_locked = bool(current_status.get("doorsLocked"))
-            if current_status.get("remoteStarterActive") is not None:
-                status.remote_starter_active = bool(
-                    current_status.get("remoteStarterActive")
-                )
-            if current_status.get("securitySystemArmed") is not None:
-                status.security_system_armed = bool(
-                    current_status.get("securitySystemArmed")
-                )
-            if current_status.get("panicOn") is not None:
-                status.panic_on = bool(current_status.get("panicOn"))
-            if current_status.get("valetOn") is not None:
-                status.valet_on = bool(current_status.get("valetOn"))
-        elif current_result is None:
-            _LOGGER.warning("Current status returned None for device %s", device_id)
-        else:
-            _LOGGER.warning("Failed to get current status: %s", current_result)
-
+        if not status.has_data:
+            status = await self._read_extended_status(device_id, reasons)
         return status
 
-    async def remote_start(self, device_id: str) -> bool:
-        """Send remote start command."""
-        result = await self._send_command(device_id, CMD_REMOTE)
-        return bool(result.get("results"))
+    async def _read_extended_status(
+        self, device_id: str, reasons: list[str]
+    ) -> VehicleStatus:
+        """Try the fallback status command after both reads came back empty.
 
-    async def lock(self, device_id: str) -> bool:
+        A device that does not answer it is not asked again, to save quota.
+        """
+        status = VehicleStatus()
+        if device_id not in self._no_extended_status:
+            try:
+                result = await self._send_command(device_id, CMD_READ_EXTENDED)
+            except ViperApiError as err:
+                reasons.append(f"{CMD_READ_EXTENDED}: {err}")
+            else:
+                _LOGGER.debug("Extended result for %s: %s", device_id, result)
+                status = _parse_status(result)
+                if reason := _error_text(result):
+                    reasons.append(f"{CMD_READ_EXTENDED}: {reason}")
+            if not status.has_data:
+                self._no_extended_status.add(device_id)
+        if not status.has_data:
+            _LOGGER.warning(
+                "Viper returned no status data for vehicle %s (%s)",
+                device_id,
+                "; ".join(reasons) or "no reason given",
+            )
+        return status
+
+    async def _run_action(self, device_id: str, command: str) -> VehicleStatus | None:
+        """Send an action command.
+
+        Returns the vehicle status contained in the reply (possibly empty), or
+        None if the command was not accepted.
+        """
+        result = await self._send_command(device_id, command)
+        _LOGGER.debug("Reply to %s for %s: %s", command, device_id, result)
+        if not result.get("results"):
+            if reason := _error_text(result):
+                raise ViperApiError(reason)
+            return None
+        return _parse_status(result)
+
+    async def remote_start(self, device_id: str) -> VehicleStatus | None:
+        """Send the remote command, which TOGGLES the engine on or off."""
+        return await self._run_action(device_id, CMD_REMOTE)
+
+    async def lock(self, device_id: str) -> VehicleStatus | None:
         """Send lock (arm) command."""
-        result = await self._send_command(device_id, CMD_ARM)
-        return bool(result.get("results"))
+        return await self._run_action(device_id, CMD_ARM)
 
-    async def unlock(self, device_id: str) -> bool:
+    async def unlock(self, device_id: str) -> VehicleStatus | None:
         """Send unlock (disarm) command."""
-        result = await self._send_command(device_id, CMD_DISARM)
-        return bool(result.get("results"))
+        return await self._run_action(device_id, CMD_DISARM)

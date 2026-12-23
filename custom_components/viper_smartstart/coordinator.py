@@ -181,11 +181,14 @@ class ViperCoordinator(DataUpdateCoordinator[dict[str, VehicleStatus]]):
         try:
             data: dict[str, VehicleStatus] = {}
             errors: list[str] = []
+            got_data = False
 
             for vehicle_id in self._vehicle_ids:
                 try:
                     status = await self.api.get_vehicle_status(vehicle_id)
-                    data[vehicle_id] = status
+                    previous = (self.data or {}).get(vehicle_id)
+                    got_data = got_data or status.has_data
+                    data[vehicle_id] = status.filled_from(previous)
                 except ViperApiError as err:
                     errors.append(f"Vehicle {vehicle_id}: {err}")
                     # Preserve previous data if available
@@ -206,8 +209,9 @@ class ViperCoordinator(DataUpdateCoordinator[dict[str, VehicleStatus]]):
             # Check if we should reset boosted polling
             self._check_and_reset_boosted_polling(data)
 
-            # Update last refresh timestamp
-            self._last_updated = dt_util.now()
+            # Only claim an update when the vehicle actually reported something
+            if got_data:
+                self._last_updated = dt_util.now()
 
             # Log if there were partial errors but we still have data
             if errors:
@@ -259,6 +263,19 @@ class ViperCoordinator(DataUpdateCoordinator[dict[str, VehicleStatus]]):
             "manufacturer": "Viper SmartStart",
             "model": model,
         }
+
+    def apply_command_status(self, vehicle_id: str, status: VehicleStatus) -> None:
+        """Publish the vehicle status contained in a command's reply.
+
+        Some modules return nothing to a status read but do report their state
+        when they answer a command.
+        """
+        if not status.has_data:
+            return
+        data = dict(self.data or {})
+        data[vehicle_id] = status.filled_from(data.get(vehicle_id))
+        self._last_updated = dt_util.now()
+        self.async_set_updated_data(data)
 
     def schedule_refresh_after_action(self) -> None:
         """Schedule a delayed refresh after an action (sync, unload-safe).

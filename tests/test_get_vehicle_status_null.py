@@ -53,7 +53,8 @@ def _make_api(responses: dict[str, object]) -> ViperApi:
     client = ViperApi("user", "pass")
 
     async def fake_send_command(device_id: str, command: str):
-        return responses[command]
+        # Commands without a canned reply behave like an unsupported command.
+        return responses.get(command, {"results": None})
 
     client._send_command = fake_send_command  # type: ignore[method-assign]
     return client
