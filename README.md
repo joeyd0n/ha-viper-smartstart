@@ -65,6 +65,7 @@ For each vehicle, the following entities are created:
 | Binary Sensor | Hood Open | Whether hood is open |
 | Binary Sensor | Door Locks, Alarm Armed, Alarm Triggered, Check Engine, Valet Mode, Panic | Unknown if the vehicle doesn't report them |
 | Sensor | Battery Voltage | Vehicle battery voltage |
+| Sensor | Cabin Temperature | Unknown if the module doesn't report it |
 | Sensor | Cellular Signal | Module's signal strength in dBm (closer to 0 is stronger) |
 | Sensor | GPS Satellites, Last GPS Fix, Speed, Heading | From the latest reply, usually to Locate |
 | Sensor | Last Known Address | Address Viper last recorded (kept in Home Assistant's history) |

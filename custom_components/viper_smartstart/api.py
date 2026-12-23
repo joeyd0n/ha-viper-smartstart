@@ -56,6 +56,7 @@ class VehicleStatus:
     heading: int | None = None
     battery_voltage: float | None = None
     signal_strength: float | None = None
+    temperature: float | None = None  # °C
     satellites: float | None = None
     last_fix: datetime | None = None
     address: str | None = None
@@ -156,13 +157,39 @@ def _parse_position(text: str | None) -> VehicleStatus:
     return VehicleStatus(latitude=latitude, longitude=longitude)
 
 
+def _parse_temperature(value: dict[str, Any] | None) -> float | None:
+    """Return °C from a reply's extra value, if it is labelled a temperature.
+
+    The labels are undocumented, so without a clear unit return nothing.
+    """
+    value = value or {}
+    labels = " ".join(
+        str(value.get(key) or "") for key in ("valueName", "valueType", "valueUnit")
+    ).lower()
+    if not re.search(r"temp|deg|°|fahrenheit|celsius", labels):
+        return None
+    text = str(value.get("textValue") or "").lower()
+    number = value.get("numericalValue")
+    if number is None and (match := re.search(r"-?\d+(\.\d+)?", text)):
+        number = match[0]
+    number = _to_float(number)
+    unit = re.search(
+        r"(?<![a-z])(?:deg(?:rees?)?)?\s*([cf])(?:elsius|ahrenheit)?(?![a-z])",
+        f"{str(value.get('valueUnit') or '').lower()} {text}",
+    )
+    if number is None or unit is None:
+        return None
+    return number if unit[1] == "c" else (number - 32) * 5 / 9
+
+
 def _parse_status(payload: dict[str, Any]) -> VehicleStatus:
     """Parse the device block that every command reply shares.
 
     Which fields are filled in depends on the command and the module, so parse
     all of them from any reply. Any level may be null.
     """
-    device = (payload.get("results") or {}).get("device") or {}
+    results = payload.get("results") or {}
+    device = results.get("device") or {}
     device_status = device.get("deviceStatus") or {}
     return VehicleStatus(
         latitude=_to_float(device.get("latitude")),
@@ -171,6 +198,7 @@ def _parse_status(payload: dict[str, Any]) -> VehicleStatus:
         heading=device.get("heading"),
         battery_voltage=_to_float(device.get("batteryVoltage")),
         signal_strength=_to_float(device.get("rssi")),
+        temperature=_parse_temperature(results.get("commandResponseValue")),
         satellites=_to_float(device.get("satellites")),
         last_fix=ViperApi._parse_expiration(device.get("timeOfFix")),
         address=device.get("address"),

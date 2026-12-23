@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
@@ -14,8 +15,8 @@ from .coordinator import ViperCoordinator
 # reduce the rest to their type, rather than listing what to hide.
 SHOW = (
     "battery", "carrier", "code", "firmware", "fuel", "make", "message", "model",
-    "network", "odometer", "rssi", "satellites", "signal", "temperature", "version",
-    "voltage", "year",
+    "network", "odometer", "rssi", "satellites", "signal", "temperature",
+    "valuename", "valuetype", "valueunit", "version", "voltage", "year",
 )
 HIDE = ("appmessage", "id", "imei", "number", "phone", "serial")
 
@@ -33,6 +34,9 @@ def _redact(value: Any, key: str = "") -> Any:
         return value
     if any(word in key for word in SHOW) and not any(word in key for word in HIDE):
         return value
+    if key == "textvalue":
+        # The shape is enough to tell what it is
+        return re.sub(r"\d", "9", re.sub(r"[^\W\d_]", "a", str(value)))
     return f"<{type(value).__name__}>"
 
 

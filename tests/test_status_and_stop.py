@@ -329,7 +329,8 @@ async def test_diagnostics_show_fields_without_private_values(hass, viper):
                     "rssi": "-75",
                     "odometerEstimate": None,
                     "deviceStatus": {"appMessage": "SECRET", "doorsOpen": False},
-                }
+                },
+                "commandResponseValue": {"valueName": "Temp", "textValue": "SECRET 7"},
             }
         },
     )
@@ -344,6 +345,8 @@ async def test_diagnostics_show_fields_without_private_values(hass, viper):
     assert replies["info"]["results"]["firmwareVersion"] == "1.2"
     device = replies["read_current"]["results"]["device"]
     assert device["rssi"] == "-75"
+    extra = replies["read_current"]["results"]["commandResponseValue"]
+    assert extra == {"valueName": "Temp", "textValue": "aaaaaa 9"}
     assert device["latitude"] == "<float>"
     assert device["odometerEstimate"] is None
     assert device["deviceStatus"]["doorsOpen"] is False
@@ -454,3 +457,25 @@ async def test_vsm550m(hass, viper):
     assert state(hass, "sensor.corolla_last_gps_fix") == "2026-12-23T04:17:05+00:00"
     assert state(hass, "sensor.corolla_speed") == "0.00 mph"
     assert state(hass, "sensor.corolla_heading") == "90"
+
+
+@pytest.mark.parametrize(
+    ("value", "celsius"),
+    [
+        ({"valueName": "Temperature", "valueUnit": "F", "textValue": "68"}, 20),
+        ({"valueName": "cabinTemp", "textValue": "68\u00b0F"}, 20),
+        ({"valueUnit": "Degrees Celsius", "textValue": "-5.5"}, -5.5),
+        ({"valueUnit": "degF", "numericalValue": 32, "textValue": "x"}, 0),
+        ({"valueName": "Temperature", "textValue": "68"}, None),  # no unit
+        ({"valueName": "Runtime", "valueUnit": "min", "textValue": "12"}, None),
+        (None, None),
+    ],
+)
+async def test_cabin_temperature(hass, viper, value, celsius):
+    answer = reply(12.4, doorsOpen=False)
+    answer["results"]["commandResponseValue"] = value
+    await viper.setup(
+        read_active=REJECTED, read_current=REJECTED, req_extended_status=answer
+    )
+    shown = state(hass, "sensor.corolla_cabin_temperature")
+    assert shown == "unknown" if celsius is None else float(shown) == celsius
