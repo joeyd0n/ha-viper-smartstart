@@ -106,7 +106,7 @@ Manually refresh all vehicle status data.
 ## Troubleshooting
 
 ### Icon not showing
-Home Assistant loads integration icons from the [home-assistant/brands](https://github.com/home-assistant/brands) repository, **not** from the custom_components folder. Until a PR is submitted and merged there, you'll see a placeholder icon. This is a Home Assistant limitation, not a bug in this integration.
+The icon ships with the integration, in `custom_components/viper_smartstart/brand`, and needs Home Assistant 2026.3 or later. HACS 2.0.5 and earlier always shows "icon not available" for icons shipped this way. That is fixed in Marketplace, which replaces HACS in Home Assistant 2026.11.
 
 ### Sensors show "Unknown"
 Not every Viper module answers status reads. When one returns nothing, the integration tries one alternative status command, and also fills the sensors from the reply to each start, lock or unlock command. **Last Updated** only changes when the vehicle actually reported something. If sensors stay unknown, look in the Home Assistant log for `Viper returned no status data`, which includes the reason Viper gave. For the full replies, enable debug logging (they include your vehicle's location, so redact before sharing).
