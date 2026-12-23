@@ -14,7 +14,12 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import UnitOfElectricPotential
+from homeassistant.const import (
+    DEGREE,
+    SIGNAL_STRENGTH_DECIBELS_MILLIWATT,
+    EntityCategory,
+    UnitOfElectricPotential,
+)
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -42,6 +47,96 @@ SENSORS: tuple[ViperSensorEntityDescription, ...] = (
         suggested_display_precision=2,
         value_fn=lambda status: status.battery_voltage,
     ),
+    ViperSensorEntityDescription(
+        key="signal_strength",
+        translation_key="signal_strength",
+        name="Cellular Signal",
+        device_class=SensorDeviceClass.SIGNAL_STRENGTH,
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=SIGNAL_STRENGTH_DECIBELS_MILLIWATT,
+        suggested_display_precision=0,
+        value_fn=lambda status: status.signal_strength,
+    ),
+    ViperSensorEntityDescription(
+        key="satellites",
+        translation_key="satellites",
+        name="GPS Satellites",
+        icon="mdi:satellite-variant",
+        state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=0,
+        value_fn=lambda status: status.satellites,
+    ),
+    ViperSensorEntityDescription(
+        key="last_fix",
+        translation_key="last_fix",
+        name="Last GPS Fix",
+        icon="mdi:crosshairs-gps",
+        device_class=SensorDeviceClass.TIMESTAMP,
+        value_fn=lambda status: status.last_fix,
+    ),
+    ViperSensorEntityDescription(
+        key="address",
+        translation_key="address",
+        name="Last Known Address",
+        icon="mdi:map-marker",
+        # States are limited to 255 characters
+        value_fn=lambda status: status.address and status.address[:255],
+    ),
+    # Viper sends speed as text with its unit, e.g. "0.00 mph"
+    ViperSensorEntityDescription(
+        key="speed",
+        translation_key="speed",
+        name="Speed",
+        icon="mdi:speedometer",
+        value_fn=lambda status: status.speed,
+    ),
+    ViperSensorEntityDescription(
+        key="heading",
+        translation_key="heading",
+        name="Heading",
+        icon="mdi:compass",
+        native_unit_of_measurement=DEGREE,
+        value_fn=lambda status: status.heading,
+    ),
+)
+
+
+def _date(value: str | None) -> str | None:
+    """Return the date part of a date and time."""
+    return value and value.split("T")[0]
+
+
+# key, name, icon, value from the module info
+MODULE_SENSORS: tuple[tuple[str, str, str, Callable[[dict[str, Any]], Any]], ...] = (
+    ("module_model", "Module Model", "mdi:car-connected", lambda i: i.get("model")),
+    ("module_status", "Module Status", "mdi:information", lambda i: i.get("status")),
+    ("carrier", "Carrier", "mdi:antenna", lambda i: i.get("carrier")),
+    ("sim_status", "SIM Status", "mdi:sim", lambda i: i.get("simStatus")),
+    (
+        "firmware",
+        "Firmware",
+        "mdi:chip",
+        # Without the build ID that follows: "1.0.43 (5b31...)"
+        lambda i: (i.get("firmware") or "").split(" (")[0] or None,
+    ),
+    (
+        "install_date",
+        "Install Date",
+        "mdi:calendar-check",
+        lambda i: _date(i.get("installDate")),
+    ),
+    (
+        "ship_date",
+        "Ship Date",
+        "mdi:calendar-export",
+        lambda i: _date(i.get("shipDate")),
+    ),
+    (
+        "auto_renew",
+        "Plan Auto-Renew",
+        "mdi:autorenew",
+        lambda i: {True: "On", False: "Off"}.get(i.get("isAutoRenew")),
+    ),
 )
 
 
@@ -58,6 +153,12 @@ async def async_setup_entry(
         for description in SENSORS:
             entities.append(ViperSensor(coordinator, vehicle_id, description))
         entities.append(ViperLastUpdatedSensor(coordinator, vehicle_id))
+        if vehicle := coordinator.get_vehicle(vehicle_id):
+            for key, name, icon, value_fn in MODULE_SENSORS:
+                value = value_fn(vehicle.module_info)
+                entities.append(
+                    ViperModuleSensor(coordinator, vehicle_id, key, name, icon, value)
+                )
     # The quota is per account, so one sensor, shown on the first vehicle.
     for vehicle_id in coordinator.get_vehicle_ids()[:1]:
         entities.append(ViperApiCallsSensor(coordinator, vehicle_id))
@@ -93,6 +194,30 @@ class ViperSensor(CoordinatorEntity[ViperCoordinator], SensorEntity):
         if status is None:
             return None
         return self.entity_description.value_fn(status)
+
+
+class ViperModuleSensor(SensorEntity):
+    """A fact about the module, read once at startup."""
+
+    _attr_has_entity_name = True
+    _attr_should_poll = False
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(
+        self,
+        coordinator: ViperCoordinator,
+        vehicle_id: str,
+        key: str,
+        name: str,
+        icon: str,
+        value: str | None,
+    ) -> None:
+        """Initialize the sensor."""
+        self._attr_name = name
+        self._attr_icon = icon
+        self._attr_native_value = value
+        self._attr_unique_id = f"{vehicle_id}_{key}"
+        self._attr_device_info = coordinator.get_device_info(vehicle_id)
 
 
 class ViperLastUpdatedSensor(CoordinatorEntity[ViperCoordinator], SensorEntity):

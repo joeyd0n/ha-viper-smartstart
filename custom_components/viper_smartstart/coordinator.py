@@ -86,6 +86,13 @@ class ViperCoordinator(DataUpdateCoordinator[dict[str, VehicleStatus]]):
         except ViperApiError as err:
             raise UpdateFailed(f"Error fetching vehicles: {err}") from err
 
+        for vehicle in self._vehicles.values():
+            try:
+                vehicle.module_info = await self.api.get_module_info(vehicle.id)
+            except (ViperAuthError, ViperApiError) as err:
+                # Nice to have; never keep the vehicle from loading.
+                _LOGGER.debug("No module info for %s: %s", vehicle.id, err)
+
     def start_boosted_polling(self) -> None:
         """Start (or restart) boosted polling for remote start monitoring."""
         now = dt_util.utcnow()
@@ -190,6 +197,9 @@ class ViperCoordinator(DataUpdateCoordinator[dict[str, VehicleStatus]]):
                 try:
                     status = await self.api.get_vehicle_status(vehicle_id)
                     previous = (self.data or {}).get(vehicle_id)
+                    if previous is None and (vehicle := self.get_vehicle(vehicle_id)):
+                        # The device list came with a last known position
+                        previous = vehicle.status
                     got_data = got_data or status.has_data
                     data[vehicle_id] = status.filled_from(previous)
                 except ViperApiError as err:

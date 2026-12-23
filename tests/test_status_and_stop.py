@@ -25,6 +25,7 @@ from custom_components.viper_smartstart.const import API_COMMAND_URL, API_DEVICE
 from custom_components.viper_smartstart.const import API_LOGIN_URL, DOMAIN
 
 SWITCH = "switch.corolla_remote_start"
+INFO_URL = "https://www.vcp.cloud/v1/devices/7/info"
 REJECTED = {
     "errors": [
         {"code": 4, "message": "The command requested is not valid for this device."}
@@ -88,9 +89,18 @@ async def viper(hass, aioclient_mock):
     aioclient_mock.post(
         API_LOGIN_URL, json={"results": {"authToken": {"accessToken": "t"}}}
     )
-    aioclient_mock.get(
-        API_DEVICES_URL, json={"results": {"devices": [{"id": 7, "name": "Corolla"}]}}
-    )
+    fake.device = {"id": 7, "name": "Corolla"}
+
+    async def devices(method, url, data):
+        payload = {"results": {"devices": [fake.device]}}
+        return AiohttpClientMockResponse(method, url, json=payload)
+
+    async def info(method, url, data):
+        return AiohttpClientMockResponse(method, url, json={"results": fake.info})
+
+    fake.info = {"carrier": "AT&T", "firmware": "1.0.43 (5b311b12-5e43)"}
+    aioclient_mock.get(API_DEVICES_URL, side_effect=devices)
+    aioclient_mock.get(INFO_URL, side_effect=info)
     aioclient_mock.post(API_COMMAND_URL, side_effect=fake.handle)
     return fake
 
@@ -225,28 +235,28 @@ async def test_api_calls_are_counted_and_persist(hass, viper, hass_storage, free
     """Every request counts, across reloads and saves, and resets each year."""
     freezer.move_to("2026-06-01 12:00:00+00:00")
     await viper.setup(read_current=reply(12.6), remote={"results": {"ok": True}})
-    assert state(hass, CALLS) == "4"  # login, device list, two status reads
+    assert state(hass, CALLS) == "5"  # login, device list, info, two status reads
 
     await viper.call("turn_on")
-    assert state(hass, CALLS) == "5"
+    assert state(hass, CALLS) == "6"
 
     entry = hass.config_entries.async_entries(DOMAIN)[0]
     await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()
-    assert state(hass, CALLS) == "9"
+    assert state(hass, CALLS) == "11"
 
     freezer.tick(timedelta(seconds=11))
     async_fire_time_changed(hass)
     await hass.async_block_till_done()
     saved = hass_storage[f"{DOMAIN}.{entry.entry_id}.api_calls"]["data"]
-    assert saved["count"] == int(state(hass, CALLS)) >= 9
+    assert saved["count"] == int(state(hass, CALLS)) >= 11
 
     # Simulate a restart: nothing in memory, only what was saved.
     await hass.config_entries.async_unload(entry.entry_id)
     hass.data.pop(f"{DOMAIN}_call_counters")
     await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
-    assert int(state(hass, CALLS)) == saved["count"] + 4
+    assert int(state(hass, CALLS)) == saved["count"] + 5
 
     freezer.move_to("2027-01-02 12:00:00+00:00")
     await viper.call("turn_off")
@@ -284,38 +294,31 @@ async def test_locate_updates_tracker_and_survives_reads_without_gps(hass, viper
     ("answer", "message"),
     [
         (REJECTED, "not valid for this device"),
-        ({"results": {"device": {"address": "1 Secret St"}}}, r"fields: \['address'\]"),
-        ({"results": None}, r"fields: \[\]"),
+        ({"results": {"device": {"address": "1 Secret St"}}}, r"9 aaaaaa aa, 99\.9"),
     ],
 )
 async def test_locate_without_coordinates_says_why(hass, viper, answer, message):
+    viper.device["lastKnownLocation"] = "1 Secret St, 40.5"
     await viper.setup(locate=answer)
     with pytest.raises(HomeAssistantError, match=message) as err:
         await viper.call("press", LOCATE, "button")
     assert "Secret" not in str(err.value)
 
 
-async def test_diagnostics_show_fields_without_private_values(
-    hass, viper, aioclient_mock
-):
+async def test_diagnostics_show_fields_without_private_values(hass, viper):
     from custom_components.viper_smartstart.diagnostics import (
         async_get_config_entry_diagnostics,
     )
 
-    aioclient_mock.get(
-        "https://www.vcp.cloud/v1/devices/7/info",
-        json={
-            "results": {
-                "carrier": "AT&T",
-                "carrierId": "SECRET",
-                "firmwareVersion": "1.2",
-                "vin": "SECRET",
-                "phoneNumber": "SECRET",
-                "owner": {"email": "SECRET", "model": "Corolla"},
-                "12345678": ["SECRET"],
-            }
-        },
-    )
+    viper.info = {
+        "carrier": "AT&T",
+        "carrierId": "SECRET",
+        "firmwareVersion": "1.2",
+        "vin": "SECRET",
+        "phoneNumber": "SECRET",
+        "owner": {"email": "SECRET", "model": "Corolla"},
+        "12345678": ["SECRET"],
+    }
     await viper.setup(
         read_active=REJECTED,
         read_current={
@@ -345,7 +348,14 @@ async def test_diagnostics_show_fields_without_private_values(
     assert device["odometerEstimate"] is None
     assert device["deviceStatus"]["doorsOpen"] is False
     assert "not valid" in replies["read_active"]["errors"][0]["message"]
-    assert set(replies) == {"devices", "info", "read_active", "read_current", "locate"}
+    assert set(replies) == {
+        "devices",
+        "info",
+        "read_active",
+        "read_current",
+        "req_extended_status",
+        "locate",
+    }
 
 
 async def test_diagnostics_survive_a_failing_request(hass, viper, aioclient_mock):
@@ -353,9 +363,94 @@ async def test_diagnostics_survive_a_failing_request(hass, viper, aioclient_mock
         async_get_config_entry_diagnostics,
     )
 
-    aioclient_mock.get("https://www.vcp.cloud/v1/devices/7/info", status=404)
+    aioclient_mock.clear_requests()
+    aioclient_mock.post(
+        API_LOGIN_URL, json={"results": {"authToken": {"accessToken": "t"}}}
+    )
+    aioclient_mock.get(
+        API_DEVICES_URL, json={"results": {"devices": [{"id": 7, "name": "Corolla"}]}}
+    )
+    aioclient_mock.get(INFO_URL, status=404)
+    aioclient_mock.post(API_COMMAND_URL, side_effect=viper.handle)
     await viper.setup(read_current=reply(12.6))
     entry = hass.config_entries.async_entries(DOMAIN)[0]
     replies = (await async_get_config_entry_diagnostics(hass, entry))["vehicles"][0]
     assert "404" in replies["info"]["message"]
     assert replies["read_current"]["results"]["device"]["batteryVoltage"] == 12.6
+
+
+async def test_vsm550m(hass, viper):
+    """Replies shaped like a real VSM550M's: no reads, no coordinates in locate."""
+    viper.device["lastKnownLocation"] = "40.5,-75.25"
+    viper.device["lastKnownAddress"] = "1 Main St"
+    viper.info |= {
+        "model": "VSM550M",
+        "status": "Installed",
+        "simStatus": "Active",
+        "installDate": "2024-05-01T10:00:00.000Z",
+        "shipDate": "2024-04-01",
+        "isAutoRenew": True,
+    }
+    await viper.setup(
+        read_active=REJECTED,
+        read_current=REJECTED,
+        req_extended_status=reply(
+            12.4,
+            doorsOpen=False,
+            doorsLocked=True,
+            securitySystemArmed=True,
+            securitySystemTriggered=False,
+            dtcCodePresent=False,
+            panicOn=False,
+        ),
+        locate={
+            "errors": [],
+            "results": {
+                "device": {
+                    "latitude": None,
+                    "longitude": None,
+                    "rssi": "-67",
+                    "satellites": "9",
+                    "speed": "0.00 mph",
+                    "heading": 90,
+                    "timeOfFix": "2026-12-23T04:17:05.000Z",
+                    "batteryVoltage": 12.5,
+                    "deviceStatus": None,
+                }
+            },
+        },
+    )
+    for name, expected in {
+        "sensor.corolla_module_model": "VSM550M",
+        "sensor.corolla_module_status": "Installed",
+        "sensor.corolla_carrier": "AT&T",
+        "sensor.corolla_sim_status": "Active",
+        "sensor.corolla_firmware": "1.0.43",
+        "sensor.corolla_install_date": "2024-05-01",
+        "sensor.corolla_ship_date": "2024-04-01",
+        "sensor.corolla_plan_auto_renew": "On",
+        "sensor.corolla_last_known_address": "1 Main St",
+        "binary_sensor.corolla_door_locks": "off",  # locked
+        "binary_sensor.corolla_alarm_armed": "on",
+        "binary_sensor.corolla_alarm_triggered": "off",
+        "binary_sensor.corolla_check_engine": "off",
+        "binary_sensor.corolla_panic": "off",
+        "binary_sensor.corolla_valet_mode": "unknown",
+    }.items():
+        assert state(hass, name) == expected, name
+    assert hass.states.get(TRACKER).attributes["latitude"] == 40.5
+
+    # Rejected reads are not repeated.
+    await hass.data[DOMAIN][next(iter(hass.data[DOMAIN]))].async_refresh()
+    assert viper.sent == ["req_extended_status"]
+
+    viper.device["lastKnownLocation"] = "POINT(-80.5 35.25)"
+    await viper.call("press", LOCATE, "button")
+    attributes = hass.states.get(TRACKER).attributes
+    assert (attributes["latitude"], attributes["longitude"]) == (35.25, -80.5)
+    assert float(state(hass, "sensor.corolla_cellular_signal")) == -67
+    assert float(state(hass, "sensor.corolla_battery_voltage")) == 12.5
+    assert float(state(hass, "sensor.corolla_gps_satellites")) == 9
+    assert state(hass, "sensor.corolla_last_gps_fix") == "2026-12-23T04:17:05+00:00"
+    assert state(hass, "sensor.corolla_speed") == "0.00 mph"
+    assert state(hass, "sensor.corolla_heading") == "90"

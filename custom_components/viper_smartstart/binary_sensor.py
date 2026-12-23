@@ -57,6 +57,51 @@ BINARY_SENSORS: tuple[ViperBinarySensorEntityDescription, ...] = (
         device_class=BinarySensorDeviceClass.OPENING,
         value_fn=lambda status: status.hood_open,
     ),
+    ViperBinarySensorEntityDescription(
+        key="doors_locked",
+        translation_key="doors_locked",
+        name="Door Locks",
+        device_class=BinarySensorDeviceClass.LOCK,
+        # For the lock class, on means unlocked
+        value_fn=lambda status: (
+            None if status.doors_locked is None else not status.doors_locked
+        ),
+    ),
+    ViperBinarySensorEntityDescription(
+        key="alarm_armed",
+        translation_key="alarm_armed",
+        name="Alarm Armed",
+        icon="mdi:shield-car",
+        value_fn=lambda status: status.security_system_armed,
+    ),
+    ViperBinarySensorEntityDescription(
+        key="alarm_triggered",
+        translation_key="alarm_triggered",
+        name="Alarm Triggered",
+        device_class=BinarySensorDeviceClass.PROBLEM,
+        value_fn=lambda status: status.alarm_triggered,
+    ),
+    ViperBinarySensorEntityDescription(
+        key="check_engine",
+        translation_key="check_engine",
+        name="Check Engine",
+        device_class=BinarySensorDeviceClass.PROBLEM,
+        value_fn=lambda status: status.check_engine,
+    ),
+    ViperBinarySensorEntityDescription(
+        key="valet_mode",
+        translation_key="valet_mode",
+        name="Valet Mode",
+        icon="mdi:account-key",
+        value_fn=lambda status: status.valet_on,
+    ),
+    ViperBinarySensorEntityDescription(
+        key="panic",
+        translation_key="panic",
+        name="Panic",
+        icon="mdi:bullhorn",
+        value_fn=lambda status: status.panic_on,
+    ),
 )
 
 

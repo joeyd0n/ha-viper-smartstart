@@ -63,7 +63,12 @@ For each vehicle, the following entities are created:
 | Binary Sensor | Ignition | Whether ignition is on |
 | Binary Sensor | Trunk Open | Whether trunk is open |
 | Binary Sensor | Hood Open | Whether hood is open |
+| Binary Sensor | Door Locks, Alarm Armed, Alarm Triggered, Check Engine, Valet Mode, Panic | Unknown if the vehicle doesn't report them |
 | Sensor | Battery Voltage | Vehicle battery voltage |
+| Sensor | Cellular Signal | Module's signal strength in dBm (closer to 0 is stronger) |
+| Sensor | GPS Satellites, Last GPS Fix, Speed, Heading | From the latest reply, usually to Locate |
+| Sensor | Last Known Address | Address Viper last recorded (kept in Home Assistant's history) |
+| Sensor (diagnostic) | Module Model, Module Status, Carrier, SIM Status, Firmware, Install Date, Ship Date, Plan Auto-Renew | Read at startup |
 | Sensor | Last Updated | When status was last refreshed |
 | Sensor | API Calls This Year | Calls made to Viper since January 1 (or since installing) |
 | Device Tracker | Location | GPS location of vehicle |
@@ -106,7 +111,7 @@ Manually refresh all vehicle status data.
 ## Troubleshooting
 
 ### Diagnostics
-**Settings** > **Devices & Services** > **Viper SmartStart** > three-dot menu > **Download diagnostics** saves which fields Viper sends for your vehicle. Values that aren't known to be harmless, such as location, address and IDs, are replaced by their type. Each download uses 5 API calls per vehicle.
+**Settings** > **Devices & Services** > **Viper SmartStart** > three-dot menu > **Download diagnostics** saves which fields Viper sends for your vehicle. Values that aren't known to be harmless, such as location, address and IDs, are replaced by their type. Each download uses 6 API calls per vehicle.
 
 ### Icon not showing
 The icon ships with the integration, in `custom_components/viper_smartstart/brand`, and needs Home Assistant 2026.3 or later. HACS 2.0.5 and earlier always shows "icon not available" for icons shipped this way. That is fixed in Marketplace, which replaces HACS in Home Assistant 2026.11.

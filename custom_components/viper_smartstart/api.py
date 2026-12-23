@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from dataclasses import dataclass, fields, replace
+import re
+from dataclasses import dataclass, field, fields, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
@@ -33,6 +34,9 @@ TOKEN_EXPIRY_MARGIN = 60
 # Values >= this are treated as epoch milliseconds; below it, epoch seconds.
 _EPOCH_MS_THRESHOLD = 1e12
 
+# "The command requested is not valid for this device."
+_ERROR_NOT_SUPPORTED = 4
+
 
 class ViperAuthError(Exception):
     """Authentication error."""
@@ -51,6 +55,10 @@ class VehicleStatus:
     speed: str | None = None
     heading: int | None = None
     battery_voltage: float | None = None
+    signal_strength: float | None = None
+    satellites: float | None = None
+    last_fix: datetime | None = None
+    address: str | None = None
     doors_locked: bool | None = None
     doors_open: bool | None = None
     remote_starter_active: bool | None = None
@@ -58,6 +66,8 @@ class VehicleStatus:
     trunk_open: bool | None = None
     hood_open: bool | None = None
     security_system_armed: bool | None = None
+    alarm_triggered: bool | None = None
+    check_engine: bool | None = None
     panic_on: bool | None = None
     valet_on: bool | None = None
 
@@ -69,9 +79,9 @@ class VehicleStatus:
     def filled_from(self, previous: VehicleStatus | None) -> VehicleStatus:
         """Return a copy with unreported fields taken from ``previous``.
 
-        Engine state is never carried over: the engine can stop on its own, and
-        acting on a stale value would make the toggle command do the opposite
-        of what was asked.
+        Engine and alarm states are never carried over: they end on their own,
+        and acting on a stale engine state would make the toggle command do the
+        opposite of what was asked.
         """
         if previous is None:
             return self
@@ -80,12 +90,17 @@ class VehicleStatus:
             **{
                 f.name: getattr(previous, f.name)
                 for f in fields(self)
-                if getattr(self, f.name) is None and f.name not in _ENGINE_FIELDS
+                if getattr(self, f.name) is None and f.name not in _TRANSIENT_FIELDS
             },
         )
 
 
-_ENGINE_FIELDS = ("remote_starter_active", "ignition_on")
+_TRANSIENT_FIELDS = (
+    "remote_starter_active",
+    "ignition_on",
+    "alarm_triggered",
+    "panic_on",
+)
 
 # deviceStatus key -> VehicleStatus field
 _DEVICE_STATUS_FIELDS = {
@@ -96,6 +111,8 @@ _DEVICE_STATUS_FIELDS = {
     "trunkOpen": "trunk_open",
     "hoodOpen": "hood_open",
     "securitySystemArmed": "security_system_armed",
+    "securitySystemTriggered": "alarm_triggered",
+    "dtcCodePresent": "check_engine",
     "panicOn": "panic_on",
     "valetOn": "valet_on",
 }
@@ -115,6 +132,30 @@ def _error_text(payload: Any) -> str | None:
     return str(errors) if errors else None
 
 
+def _is_rejected(payload: dict[str, Any]) -> bool:
+    """Whether the API said the device does not support the command."""
+    return any(
+        isinstance(error, dict) and error.get("code") == _ERROR_NOT_SUPPORTED
+        for error in payload.get("errors") or []
+    )
+
+
+def _parse_position(text: str | None) -> VehicleStatus:
+    """Parse the device list's position text.
+
+    The format is undocumented, so accept only the two whose order is known:
+    "lat, lon" and WKT "POINT(lon lat)".
+    """
+    numbers = [float(n) for n in re.findall(r"-?\d+\.\d+", text or "")]
+    words = re.sub(r"[^a-z]", "", (text or "").lower())
+    if len(numbers) != 2 or words not in ("", "point") or not any(numbers):
+        return VehicleStatus()
+    latitude, longitude = reversed(numbers) if words else numbers
+    if abs(latitude) > 90 or abs(longitude) > 180:
+        return VehicleStatus()
+    return VehicleStatus(latitude=latitude, longitude=longitude)
+
+
 def _parse_status(payload: dict[str, Any]) -> VehicleStatus:
     """Parse the device block that every command reply shares.
 
@@ -129,9 +170,13 @@ def _parse_status(payload: dict[str, Any]) -> VehicleStatus:
         speed=device.get("speed"),
         heading=device.get("heading"),
         battery_voltage=_to_float(device.get("batteryVoltage")),
+        signal_strength=_to_float(device.get("rssi")),
+        satellites=_to_float(device.get("satellites")),
+        last_fix=ViperApi._parse_expiration(device.get("timeOfFix")),
+        address=device.get("address"),
         **{
-            field: bool(device_status[key])
-            for key, field in _DEVICE_STATUS_FIELDS.items()
+            name: bool(device_status[key])
+            for key, name in _DEVICE_STATUS_FIELDS.items()
             if device_status.get(key) is not None
         },
     )
@@ -147,6 +192,7 @@ class Vehicle:
     model: str | None = None
     year: str | None = None
     status: VehicleStatus | None = None
+    module_info: dict[str, Any] = field(default_factory=dict)
 
 
 class ViperApi:
@@ -168,8 +214,8 @@ class ViperApi:
         self._token_expires_at: datetime | None = None
         self._own_session = False
         self._auth_lock = asyncio.Lock()
-        # Devices that did not answer the fallback status command either.
-        self._no_extended_status: set[str] = set()
+        # (device, command) pairs the API refused, not sent again to save quota.
+        self._rejected: set[tuple[str, str]] = set()
 
     async def _get_session(self) -> aiohttp.ClientSession:
         """Get or create aiohttp session."""
@@ -395,6 +441,10 @@ class ViperApi:
                 make=device.get("make"),
                 model=device.get("model"),
                 year=device.get("year"),
+                status=replace(
+                    _parse_position(device.get("lastKnownLocation")),
+                    address=device.get("lastKnownAddress"),
+                ),
             )
             vehicles.append(vehicle)
 
@@ -414,6 +464,12 @@ class ViperApi:
 
     async def get_vehicle_status(self, device_id: str) -> VehicleStatus:
         """Get vehicle status by combining active and current status."""
+        if {
+            (device_id, CMD_READ_ACTIVE),
+            (device_id, CMD_READ_CURRENT),
+        } <= self._rejected:
+            return await self._read_extended_status(device_id, [])
+
         # Fetch both status types concurrently
         active_task = self._send_command(device_id, CMD_READ_ACTIVE)
         current_task = self._send_command(device_id, CMD_READ_CURRENT)
@@ -457,6 +513,8 @@ class ViperApi:
                 continue
             if reason := _error_text(result):
                 reasons.append(f"{command}: {reason}")
+            if _is_rejected(result):
+                self._rejected.add((device_id, command))
             parsed = _parse_status(result)
             status = replace(
                 status,
@@ -472,10 +530,10 @@ class ViperApi:
     ) -> VehicleStatus:
         """Try the fallback status command after both reads came back empty.
 
-        A device that does not answer it is not asked again, to save quota.
+        A device that does not support it is not asked again, to save quota.
         """
         status = VehicleStatus()
-        if device_id not in self._no_extended_status:
+        if (device_id, CMD_READ_EXTENDED) not in self._rejected:
             try:
                 result = await self._send_command(device_id, CMD_READ_EXTENDED)
             except ViperApiError as err:
@@ -485,8 +543,8 @@ class ViperApi:
                 status = _parse_status(result)
                 if reason := _error_text(result):
                     reasons.append(f"{CMD_READ_EXTENDED}: {reason}")
-            if not status.has_data:
-                self._no_extended_status.add(device_id)
+                if _is_rejected(result):
+                    self._rejected.add((device_id, CMD_READ_EXTENDED))
         if not status.has_data:
             _LOGGER.warning(
                 "Viper returned no status data for vehicle %s (%s)",
@@ -527,14 +585,36 @@ class ViperApi:
         _LOGGER.debug("Reply to %s for %s: %s", CMD_LOCATE, device_id, result)
         status = _parse_status(result)
         if status.latitude is None or status.longitude is None:
-            # Name the fields only: the values can include the address.
-            results = result.get("results")
-            device = results.get("device") if isinstance(results, dict) else None
-            raise ViperApiError(
-                _error_text(result)
-                or f"no coordinates in reply, fields: {sorted(device or results or {})}"
+            # Some modules only update the position in the device list.
+            data = await self._get(API_DEVICES_URL)
+            device = next(
+                (
+                    device
+                    for device in (data.get("results") or {}).get("devices") or []
+                    if str(device.get("id")) == device_id
+                ),
+                {},
+            )
+            text = device.get("lastKnownLocation")
+            position = _parse_position(text)
+            if position.latitude is None:
+                # Show the shape only: the text can hold the address.
+                shape = re.sub(r"\d", "9", re.sub(r"[^\W\d_]", "a", str(text or "")))
+                raise ViperApiError(
+                    _error_text(result) or f"no usable position from Viper ({shape!r})"
+                )
+            status = replace(
+                status,
+                latitude=position.latitude,
+                longitude=position.longitude,
+                address=status.address or device.get("lastKnownAddress"),
             )
         return status
+
+    async def get_module_info(self, device_id: str) -> dict[str, Any]:
+        """Return facts about the module, such as carrier and firmware."""
+        data = await self._get(API_DEVICE_INFO_URL.format(device_id))
+        return data.get("results") or {}
 
     async def get_raw_replies(self, device_id: str) -> dict[str, Any]:
         """Return every unparsed reply about a vehicle, for diagnostics."""
@@ -544,7 +624,12 @@ class ViperApi:
             ("info", self._get(API_DEVICE_INFO_URL.format(device_id))),
             *(
                 (command, self._send_command(device_id, command))
-                for command in (CMD_READ_ACTIVE, CMD_READ_CURRENT, CMD_LOCATE)
+                for command in (
+                    CMD_READ_ACTIVE,
+                    CMD_READ_CURRENT,
+                    CMD_READ_EXTENDED,
+                    CMD_LOCATE,
+                )
             ),
         ):
             try:
