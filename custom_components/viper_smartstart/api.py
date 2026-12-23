@@ -107,27 +107,10 @@ def _to_float(value: Any) -> float | None:
         return None
 
 
-def _to_bool(value: Any) -> bool | None:
-    """Convert an API value to bool; strings such as "false" are honoured."""
-    if value is None:
-        return None
-    if isinstance(value, str):
-        return {"true": True, "1": True, "false": False, "0": False}.get(
-            value.strip().lower()
-        )
-    return bool(value)
-
-
 def _error_text(payload: Any) -> str | None:
-    """Return the message(s) from an API ``errors`` list, if any."""
+    """Return the API's ``errors`` value as text, if any."""
     errors = payload.get("errors") if isinstance(payload, dict) else None
-    if not errors:
-        return None
-    if not isinstance(errors, list):
-        errors = [errors]
-    return "; ".join(
-        str(e.get("message") or e) if isinstance(e, dict) else str(e) for e in errors
-    )
+    return str(errors) if errors else None
 
 
 def _parse_status(payload: dict[str, Any]) -> VehicleStatus:
@@ -145,8 +128,9 @@ def _parse_status(payload: dict[str, Any]) -> VehicleStatus:
         heading=device.get("heading"),
         battery_voltage=_to_float(device.get("batteryVoltage")),
         **{
-            field: _to_bool(device_status.get(key))
+            field: bool(device_status[key])
             for key, field in _DEVICE_STATUS_FIELDS.items()
+            if device_status.get(key) is not None
         },
     )
 
