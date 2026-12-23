@@ -42,6 +42,13 @@ BUTTONS: tuple[ViperButtonEntityDescription, ...] = (
         icon="mdi:car-door-lock-open",
         press_fn=lambda api, device_id: api.unlock(device_id),
     ),
+    ViperButtonEntityDescription(
+        key="locate",
+        translation_key="locate",
+        name="Locate",
+        icon="mdi:crosshairs-gps",
+        press_fn=lambda api, device_id: api.locate(device_id),
+    ),
 )
 
 

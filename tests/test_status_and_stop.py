@@ -262,3 +262,34 @@ async def test_api_calls_counted_while_setup_fails(hass, aioclient_mock):
     await hass.config_entries.async_setup(entry.entry_id)
     await hass.config_entries.async_reload(entry.entry_id)
     assert hass.data[f"{DOMAIN}_call_counters"][entry.entry_id].count == 2
+
+
+LOCATE = "button.corolla_locate"
+TRACKER = "device_tracker.corolla_location"
+
+
+async def test_locate_updates_tracker_and_survives_reads_without_gps(hass, viper):
+    await viper.setup(read_current=reply(12.6))
+    assert state(hass, TRACKER) == "unknown"
+    viper.replies["locate"] = {
+        "results": {"device": {"latitude": "40.5", "longitude": "-75.25"}}
+    }
+    await viper.call("press", LOCATE, "button")
+    await hass.data[DOMAIN][next(iter(hass.data[DOMAIN]))].async_refresh()
+    attributes = hass.states.get(TRACKER).attributes
+    assert (attributes["latitude"], attributes["longitude"]) == (40.5, -75.25)
+
+
+@pytest.mark.parametrize(
+    ("answer", "message"),
+    [
+        (REJECTED, "not valid for this device"),
+        ({"results": {"device": {"address": "1 Secret St"}}}, r"fields: \['address'\]"),
+        ({"results": None}, r"fields: \[\]"),
+    ],
+)
+async def test_locate_without_coordinates_says_why(hass, viper, answer, message):
+    await viper.setup(locate=answer)
+    with pytest.raises(HomeAssistantError, match=message) as err:
+        await viper.call("press", LOCATE, "button")
+    assert "Secret" not in str(err.value)

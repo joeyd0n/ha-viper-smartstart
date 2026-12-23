@@ -12,6 +12,7 @@ API_COMMAND_URL = f"{API_BASE_URL}/devices/command"
 CMD_ARM = "arm"
 CMD_DISARM = "disarm"
 CMD_REMOTE = "remote"
+CMD_LOCATE = "locate"
 CMD_READ_ACTIVE = "read_active"
 CMD_READ_CURRENT = "read_current"
 # Status command used by some modules that reject read_active / read_current.

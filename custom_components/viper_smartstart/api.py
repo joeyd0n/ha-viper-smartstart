@@ -16,6 +16,7 @@ from .const import (
     API_LOGIN_URL,
     CMD_ARM,
     CMD_DISARM,
+    CMD_LOCATE,
     CMD_READ_ACTIVE,
     CMD_READ_CURRENT,
     CMD_READ_EXTENDED,
@@ -514,3 +515,18 @@ class ViperApi:
     async def unlock(self, device_id: str) -> VehicleStatus | None:
         """Send unlock (disarm) command."""
         return await self._run_action(device_id, CMD_DISARM)
+
+    async def locate(self, device_id: str) -> VehicleStatus | None:
+        """Ask the vehicle for its GPS position."""
+        result = await self._send_command(device_id, CMD_LOCATE)
+        _LOGGER.debug("Reply to %s for %s: %s", CMD_LOCATE, device_id, result)
+        status = _parse_status(result)
+        if status.latitude is None or status.longitude is None:
+            # Name the fields only: the values can include the address.
+            results = result.get("results")
+            device = results.get("device") if isinstance(results, dict) else None
+            raise ViperApiError(
+                _error_text(result)
+                or f"no coordinates in reply, fields: {sorted(device or results or {})}"
+            )
+        return status

@@ -57,6 +57,7 @@ For each vehicle, the following entities are created:
 | Switch | Remote Start | Turn on/off to remote start/stop vehicle |
 | Button | Lock | Lock the vehicle |
 | Button | Unlock | Unlock the vehicle |
+| Button | Locate | Update the vehicle's GPS location (needs a module and plan with GPS) |
 | Button | Refresh | Manually refresh vehicle status |
 | Binary Sensor | Doors Open | Whether any door is open |
 | Binary Sensor | Ignition | Whether ignition is on |
