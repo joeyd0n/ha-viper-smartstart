@@ -14,6 +14,8 @@ CMD_DISARM = "disarm"
 CMD_REMOTE = "remote"
 CMD_READ_ACTIVE = "read_active"
 CMD_READ_CURRENT = "read_current"
+# Status command used by some modules that reject read_active / read_current.
+CMD_READ_EXTENDED = "req_extended_status"
 
 # Config keys
 CONF_REFRESH_INTERVAL = "refresh_interval"

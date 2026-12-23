@@ -1,0 +1,218 @@
+"""End-to-end tests for status parsing and remote stop, using Home Assistant.
+
+Needs ``pytest-homeassistant-custom-component``; skipped without it.
+Run with: ``pytest -o asyncio_mode=auto tests/test_status_and_stop.py``.
+"""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from importlib.util import find_spec
+import unittest
+
+if find_spec("pytest_homeassistant_custom_component") is None:
+    raise unittest.SkipTest("needs pytest-homeassistant-custom-component")
+
+import pytest
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.util import dt as dt_util
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    async_fire_time_changed,
+)
+
+from custom_components.viper_smartstart.const import API_COMMAND_URL, API_DEVICES_URL
+from custom_components.viper_smartstart.const import API_LOGIN_URL, DOMAIN
+
+SWITCH = "switch.corolla_remote_start"
+REJECTED = {
+    "errors": [
+        {"code": 4, "message": "The command requested is not valid for this device."}
+    ],
+    "results": None,
+}
+
+
+def reply(battery=None, **device_status):
+    """Build a reply in the shape the Viper API uses."""
+    return {
+        "results": {
+            "device": {"batteryVoltage": battery, "deviceStatus": device_status}
+        }
+    }
+
+
+@pytest.fixture(autouse=True)
+def _custom_integrations(enable_custom_integrations):
+    """Allow loading the integration from this repository."""
+
+
+@pytest.fixture
+async def viper(hass, aioclient_mock):
+    """Return a factory that sets up the integration against scripted replies."""
+    from pytest_homeassistant_custom_component.test_util.aiohttp import (
+        AiohttpClientMockResponse,
+    )
+
+    class Viper:
+        def __init__(self):
+            self.sent = []
+            self.replies = {}
+
+        async def handle(self, method, url, data):
+            self.sent.append(data["command"])
+            answer = self.replies.get(data["command"], {"results": None})
+            return AiohttpClientMockResponse(method, url, json=answer)
+
+        async def setup(self, **replies):
+            self.replies = replies
+            entry = MockConfigEntry(
+                domain=DOMAIN,
+                data={"username": "u", "password": "p", "vehicles": ["7"]},
+            )
+            entry.add_to_hass(hass)
+            assert await hass.config_entries.async_setup(entry.entry_id)
+            await hass.async_block_till_done()
+            self.sent.clear()
+
+        async def call(self, service, entity=SWITCH, domain="switch"):
+            await hass.services.async_call(
+                domain, service, {"entity_id": entity}, blocking=True
+            )
+
+        @property
+        def toggles(self):
+            return self.sent.count("remote")
+
+    fake = Viper()
+    aioclient_mock.post(
+        API_LOGIN_URL, json={"results": {"authToken": {"accessToken": "t"}}}
+    )
+    aioclient_mock.get(
+        API_DEVICES_URL, json={"results": {"devices": [{"id": 7, "name": "Corolla"}]}}
+    )
+    aioclient_mock.post(API_COMMAND_URL, side_effect=fake.handle)
+    return fake
+
+
+def state(hass, entity):
+    return hass.states.get(entity).state
+
+
+async def test_fields_are_read_from_either_reply(hass, viper):
+    """Ignition and battery may only be present in read_current."""
+    await viper.setup(
+        read_active=reply(doorsOpen=False, trunkOpen=False, hoodOpen=True),
+        read_current=reply(12.6, ignitionOn=False, remoteStarterActive=False),
+    )
+    assert float(state(hass, "sensor.corolla_battery_voltage")) == 12.6
+    assert state(hass, "binary_sensor.corolla_ignition") == "off"
+    assert state(hass, "binary_sensor.corolla_doors_open") == "off"
+    assert state(hass, "binary_sensor.corolla_hood_open") == "on"
+    assert state(hass, SWITCH) == "off"
+
+
+async def test_fallback_status_command(hass, viper):
+    """A module rejecting both reads is asked with the extended command."""
+    await viper.setup(
+        read_active=REJECTED,
+        read_current=REJECTED,
+        req_extended_status=reply(12.1, doorsOpen=True),
+    )
+    assert float(state(hass, "sensor.corolla_battery_voltage")) == 12.1
+    assert state(hass, "binary_sensor.corolla_doors_open") == "on"
+
+
+async def test_no_data_is_logged_and_not_an_update(hass, viper, caplog):
+    """Rejected reads explain themselves and leave Last Updated alone."""
+    await viper.setup(
+        read_active=REJECTED, read_current=REJECTED, req_extended_status=REJECTED
+    )
+    assert "not valid for this device" in caplog.text
+    assert state(hass, "sensor.corolla_last_updated") == "unknown"
+    await viper.call("press", "button.corolla_refresh_status", "button")
+    await hass.async_block_till_done()
+    assert "req_extended_status" not in viper.sent
+
+
+async def test_sensors_fill_from_command_reply_and_survive_empty_reads(hass, viper):
+    """The start reply feeds the sensors; a later empty read keeps them."""
+    await viper.setup()
+    viper.replies["remote"] = reply(13.0, doorsOpen=False, remoteStarterActive=True)
+    await viper.call("turn_on")
+    assert float(state(hass, "sensor.corolla_battery_voltage")) == 13.0
+    assert state(hass, "binary_sensor.corolla_doors_open") == "off"
+    assert state(hass, "sensor.corolla_last_updated") != "unknown"
+
+    await hass.data[DOMAIN][next(iter(hass.data[DOMAIN]))].async_refresh()
+    assert float(state(hass, "sensor.corolla_battery_voltage")) == 13.0
+    assert state(hass, SWITCH) == "on"
+
+
+async def test_stop_is_sent_when_state_is_never_reported(hass, viper):
+    """The reported bug: turn off did nothing when the state was unknown."""
+    await viper.setup()
+    viper.replies["remote"] = {"results": {"ok": True}}
+    await viper.call("turn_on")
+    await hass.data[DOMAIN][next(iter(hass.data[DOMAIN]))].async_refresh()
+    assert state(hass, SWITCH) == "on"
+    await viper.call("turn_on")
+    assert viper.toggles == 1
+
+    await viper.call("turn_off")
+    assert viper.toggles == 2
+    assert state(hass, SWITCH) == "off"
+    await viper.call("turn_off")
+    assert viper.toggles == 2
+
+
+async def test_stop_is_sent_with_no_prior_start(hass, viper):
+    """E.g. started from the key fob."""
+    await viper.setup()
+    viper.replies["remote"] = {"results": {"ok": True}}
+    await viper.call("turn_off")
+    assert viper.toggles == 1
+
+
+async def test_stop_works_with_ignition_reported_on(hass, viper):
+    """Some vehicles report ignitionOn during a remote start."""
+    running = reply(ignitionOn=True, remoteStarterActive=True)
+    await viper.setup(read_current=running, remote=reply(remoteStarterActive=False))
+    await viper.call("turn_off")
+    assert viper.toggles == 1
+    assert state(hass, SWITCH) == "off"
+
+
+async def test_stop_refused_when_driving(hass, viper):
+    await viper.setup(read_current=reply(ignitionOn=True))
+    with pytest.raises(HomeAssistantError):
+        await viper.call("turn_off")
+    assert viper.toggles == 0
+
+
+async def test_stop_rechecks_stale_off(hass, viper):
+    """A cached 'off' is verified before the request is ignored."""
+    await viper.setup(read_current=reply(remoteStarterActive=False))
+    await viper.call("turn_off")
+    assert viper.toggles == 0
+
+    viper.replies["read_current"] = reply(remoteStarterActive=True)
+    viper.replies["remote"] = reply(remoteStarterActive=False)
+    await viper.call("turn_off")
+    assert viper.toggles == 1
+
+
+async def test_stop_that_started_the_engine_is_reported(hass, viper):
+    await viper.setup(remote=reply(remoteStarterActive=True))
+    with pytest.raises(HomeAssistantError, match="check the vehicle"):
+        await viper.call("turn_off")
+    assert state(hass, SWITCH) == "on"
+
+
+async def test_assumed_state_expires(hass, viper, freezer):
+    await viper.setup(remote={"results": {"ok": True}})
+    await viper.call("turn_on")
+    freezer.move_to(dt_util.utcnow() + timedelta(minutes=16))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert state(hass, SWITCH) == "unknown"

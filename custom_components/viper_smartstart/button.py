@@ -13,7 +13,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .api import ViperApi, ViperApiError, ViperAuthError
+from .api import VehicleStatus, ViperApi, ViperApiError, ViperAuthError
 from .const import DOMAIN
 from .coordinator import ViperCoordinator
 
@@ -24,7 +24,7 @@ _LOGGER = logging.getLogger(__name__)
 class ViperButtonEntityDescription(ButtonEntityDescription):
     """Describes a Viper button entity."""
 
-    press_fn: Callable[[ViperApi, str], Awaitable[bool]]
+    press_fn: Callable[[ViperApi, str], Awaitable[VehicleStatus | None]]
 
 
 BUTTONS: tuple[ViperButtonEntityDescription, ...] = (
@@ -89,7 +89,7 @@ class ViperButton(CoordinatorEntity[ViperCoordinator], ButtonEntity):
             self._vehicle_id,
         )
         try:
-            success = await self.entity_description.press_fn(
+            reply = await self.entity_description.press_fn(
                 self.coordinator.api, self._vehicle_id
             )
         except (ViperAuthError, ViperApiError) as err:
@@ -97,11 +97,12 @@ class ViperButton(CoordinatorEntity[ViperCoordinator], ButtonEntity):
                 f"Failed to {self.entity_description.key} {self._vehicle_id}: {err}"
             ) from err
 
-        if not success:
+        if reply is None:
             raise HomeAssistantError(
                 f"Command {self.entity_description.key} failed for {self._vehicle_id}"
             )
 
+        self.coordinator.apply_command_status(self._vehicle_id, reply)
         # Refresh data after command with delay
         self.coordinator.schedule_refresh_after_action()
 
