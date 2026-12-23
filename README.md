@@ -64,7 +64,37 @@ For each vehicle, the following entities are created:
 | Binary Sensor | Hood Open | Whether hood is open |
 | Sensor | Battery Voltage | Vehicle battery voltage |
 | Sensor | Last Updated | When status was last refreshed |
+| Sensor | API Calls This Year | Calls made to Viper since January 1 (or since installing) |
 | Device Tracker | Location | GPS location of vehicle |
+
+## Tracking API calls
+
+**API Calls This Year** counts every request sent to Viper, including logins and failed requests, and resets on January 1. Viper doesn't publish its own count, so treat it as an estimate: calls from the phone app, other tools, or before this version was installed are not included.
+
+Dashboard cards (replace the entity ID with yours):
+
+```yaml
+type: vertical-stack
+cards:
+  - type: gauge
+    name: Viper API calls this year
+    entity: sensor.YOUR_CAR_api_calls_this_year
+    min: 0
+    max: 5000
+    severity:
+      green: 0
+      yellow: 3500
+      red: 4500
+  - type: statistics-graph
+    title: Viper API calls per day
+    chart_type: bar
+    period: day
+    days_to_show: 30
+    stat_types:
+      - change
+    entities:
+      - sensor.YOUR_CAR_api_calls_this_year
+```
 
 ## Services
 

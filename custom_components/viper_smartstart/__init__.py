@@ -11,6 +11,7 @@ from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import ViperApi, ViperApiError, ViperAuthError
+from .call_counter import ApiCallCounter
 from .const import DOMAIN, SERVICE_REFRESH
 from .coordinator import ViperCoordinator
 
@@ -27,11 +28,20 @@ PLATFORMS: list[Platform] = [
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up Viper SmartStart from a config entry."""
+    # Kept across setup retries and reloads, which may come before a save.
+    counters = hass.data.setdefault(f"{DOMAIN}_call_counters", {})
+    if entry.entry_id not in counters:
+        counter = ApiCallCounter(hass, entry.entry_id)
+        await counter.async_load()
+        counters[entry.entry_id] = counter
+    counter = counters[entry.entry_id]
+
     session = async_get_clientsession(hass)
     api = ViperApi(
         entry.data[CONF_USERNAME],
         entry.data[CONF_PASSWORD],
         session,
+        counter.record,
     )
 
     # Authenticate
@@ -43,7 +53,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         raise ConfigEntryNotReady from err
 
     # Create coordinator
-    coordinator = ViperCoordinator(hass, api, entry)
+    coordinator = ViperCoordinator(hass, api, entry, counter)
 
     # Fetch initial data
     await coordinator.async_config_entry_first_refresh()

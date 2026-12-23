@@ -14,6 +14,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from homeassistant.util import dt as dt_util
 
 from .api import Vehicle, VehicleStatus, ViperApi, ViperApiError, ViperAuthError
+from .call_counter import ApiCallCounter
 from .const import CONF_REFRESH_INTERVAL, CONF_VEHICLES, DEFAULT_REFRESH_INTERVAL, DOMAIN
 
 if TYPE_CHECKING:
@@ -43,9 +44,11 @@ class ViperCoordinator(DataUpdateCoordinator[dict[str, VehicleStatus]]):
         hass: HomeAssistant,
         api: ViperApi,
         config_entry: ConfigEntry,
+        call_counter: ApiCallCounter,
     ) -> None:
         """Initialize the coordinator."""
         self.api = api
+        self.call_counter = call_counter
         self._vehicle_ids: list[str] = config_entry.data.get(CONF_VEHICLES, [])
         self._vehicles: dict[str, Vehicle] = {}
 

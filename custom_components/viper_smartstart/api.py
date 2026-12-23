@@ -171,8 +171,10 @@ class ViperApi:
         username: str,
         password: str,
         session: aiohttp.ClientSession | None = None,
+        on_request: Callable[[], None] = lambda: None,
     ) -> None:
         """Initialize the API client."""
+        self._on_request = on_request
         self._username = username
         self._password = password
         self._session = session
@@ -273,6 +275,7 @@ class ViperApi:
         # Clear first so a failed login leaves ``is_authenticated`` False.
         self._clear_token()
 
+        self._on_request()
         try:
             async with session.post(
                 API_LOGIN_URL,
@@ -368,7 +371,9 @@ class ViperApi:
         request_factory: Callable[[aiohttp.ClientSession, dict[str, str]], Any],
     ) -> tuple[int, dict[str, Any] | None]:
         """Send one request; return (status, parsed json or None)."""
-        async with request_factory(session, self._get_headers()) as response:
+        headers = self._get_headers()
+        self._on_request()
+        async with request_factory(session, headers) as response:
             if response.status == 200:
                 return response.status, await response.json()
             try:

@@ -216,3 +216,49 @@ async def test_assumed_state_expires(hass, viper, freezer):
     async_fire_time_changed(hass)
     await hass.async_block_till_done()
     assert state(hass, SWITCH) == "unknown"
+
+
+CALLS = "sensor.corolla_api_calls_this_year"
+
+
+async def test_api_calls_are_counted_and_persist(hass, viper, hass_storage, freezer):
+    """Every request counts, across reloads and saves, and resets each year."""
+    freezer.move_to("2026-06-01 12:00:00+00:00")
+    await viper.setup(read_current=reply(12.6), remote={"results": {"ok": True}})
+    assert state(hass, CALLS) == "4"  # login, device list, two status reads
+
+    await viper.call("turn_on")
+    assert state(hass, CALLS) == "5"
+
+    entry = hass.config_entries.async_entries(DOMAIN)[0]
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert state(hass, CALLS) == "9"
+
+    freezer.tick(timedelta(seconds=11))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    saved = hass_storage[f"{DOMAIN}.{entry.entry_id}.api_calls"]["data"]
+    assert saved["count"] == int(state(hass, CALLS)) >= 9
+
+    # Simulate a restart: nothing in memory, only what was saved.
+    await hass.config_entries.async_unload(entry.entry_id)
+    hass.data.pop(f"{DOMAIN}_call_counters")
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert int(state(hass, CALLS)) == saved["count"] + 4
+
+    freezer.move_to("2027-01-02 12:00:00+00:00")
+    await viper.call("turn_off")
+    assert state(hass, CALLS) == "1"
+
+
+async def test_api_calls_counted_while_setup_fails(hass, aioclient_mock):
+    aioclient_mock.post(API_LOGIN_URL, status=500)
+    entry = MockConfigEntry(
+        domain=DOMAIN, data={"username": "u", "password": "p", "vehicles": ["7"]}
+    )
+    entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.config_entries.async_reload(entry.entry_id)
+    assert hass.data[f"{DOMAIN}_call_counters"][entry.entry_id].count == 2

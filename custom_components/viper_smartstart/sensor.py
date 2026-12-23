@@ -58,6 +58,9 @@ async def async_setup_entry(
         for description in SENSORS:
             entities.append(ViperSensor(coordinator, vehicle_id, description))
         entities.append(ViperLastUpdatedSensor(coordinator, vehicle_id))
+    # The quota is per account, so one sensor, shown on the first vehicle.
+    for vehicle_id in coordinator.get_vehicle_ids()[:1]:
+        entities.append(ViperApiCallsSensor(coordinator, vehicle_id))
 
     async_add_entities(entities)
 
@@ -115,3 +118,36 @@ class ViperLastUpdatedSensor(CoordinatorEntity[ViperCoordinator], SensorEntity):
     def native_value(self) -> datetime | None:
         """Return the last update timestamp."""
         return self.coordinator.last_updated
+
+
+class ViperApiCallsSensor(SensorEntity):
+    """API calls made this calendar year.
+
+    Not a CoordinatorEntity: it must stay available when updates fail.
+    """
+
+    _attr_has_entity_name = True
+    _attr_name = "API Calls This Year"
+    _attr_icon = "mdi:counter"
+    _attr_native_unit_of_measurement = "calls"
+    _attr_state_class = SensorStateClass.TOTAL_INCREASING
+    _attr_should_poll = False
+
+    def __init__(self, coordinator: ViperCoordinator, vehicle_id: str) -> None:
+        """Initialize the sensor."""
+        self._counter = coordinator.call_counter
+        self._attr_unique_id = f"{coordinator.config_entry.entry_id}_api_calls"
+        self._attr_device_info = coordinator.get_device_info(vehicle_id)
+
+    async def async_added_to_hass(self) -> None:
+        """Update whenever a call is made."""
+        self._counter.on_change = self.async_write_ha_state
+
+    async def async_will_remove_from_hass(self) -> None:
+        """Stop listening."""
+        self._counter.on_change = None
+
+    @property
+    def native_value(self) -> int:
+        """Return the number of calls this year."""
+        return self._counter.count
